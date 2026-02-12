@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Трактор v2 — слои</title>
+<style>
+body{margin:0;background:#0e141b;color:#e7eef6;font-family:system-ui}
+.wrap{max-width:900px;margin:auto;padding:20px}
+.card{background:#111824;padding:15px;border-radius:14px;margin-bottom:15px}
+button{padding:8px 12px;border-radius:10px;border:0;cursor:pointer}
+.primary{background:#38bdf8}
+.danger{background:#fb7185}
+.ok{background:#34d399}
+input[type=range]{width:180px}
+.k{font-size:12px;color:#8aa0b5}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="card">
+<div class="k">Шаблоны (выбери и запиши своим голосом)</div>
+<div id="tplBox"></div>
+<br>
+<button class="primary" id="micBtn">Разрешить микрофон</button>
+<button class="primary" id="recBtn">Запись</button>
+<button class="danger" id="stopBtn" disabled>Стоп</button>
+<button class="ok" id="addBtn" disabled>Добавить</button>
+</div>
+
+<div class="card">
+<div class="k">Записанные фразы</div>
+<div id="list"></div>
+</div>
+
+<div class="card">
+<div class="k">Настройки</div>
+Голос <span id="voiceVal">55</span>%<br>
+<input type="range" id="voice" min="0" max="100" value="55"><br><br>
+
+Теплее <span id="warmVal">40</span>%<br>
+<input type="range" id="warm" min="0" max="100" value="40"><br><br>
+
+Слои <span id="layersVal">1</span><br>
+<input type="range" id="layers" min="1" max="3" value="1"><br><br>
+
+<button class="primary" id="startBtn">Старт</button>
+<button class="danger" id="stopSessionBtn">Стоп</button>
+</div>
+
+</div>
+
+<script>
+const TEMPLATES = [
+"Сейчас есть желание закурить.",
+"Я просто замечаю это ощущение.",
+"Мне не нужно бороться.",
+"Я делаю спокойный вдох… и выдох.",
+"Эта волна пройдёт."
+];
+
+let selectedTpl = 0;
+let stream=null, recorder=null, chunks=[], lastBlob=null;
+let phrases=[];
+let ctx=null;
+let session=false;
+
+const tplBox=document.getElementById("tplBox");
+const micBtn=document.getElementById("micBtn");
+const recBtn=document.getElementById("recBtn");
+const stopBtn=document.getElementById("stopBtn");
+const addBtn=document.getElementById("addBtn");
+const list=document.getElementById("list");
+
+const voiceSlider=document.getElementById("voice");
+const warmSlider=document.getElementById("warm");
+const layersSlider=document.getElementById("layers");
+
+const voiceVal=document.getElementById("voiceVal");
+const warmVal=document.getElementById("warmVal");
+const layersVal=document.getElementById("layersVal");
+
+voiceSlider.oninput=()=>voiceVal.textContent=voiceSlider.value;
+warmSlider.oninput=()=>warmVal.textContent=warmSlider.value;
+layersSlider.oninput=()=>layersVal.textContent=layersSlider.value;
+
+function ensureCtx(){
+ if(!ctx) ctx=new (window.AudioContext||window.webkitAudioContext)();
+}
+
+function mapWarmth(w){
+ return {
+  lp:12000-(w*6000),
+  low: w*6
+ };
+}
+
+async function playLayer(blob){
+ ensureCtx();
+ if(ctx.state==="suspended") await ctx.resume();
+
+ const ab=await blob.arrayBuffer();
+ const buffer=await ctx.decodeAudioData(ab.slice(0));
+
+ const voice=voiceSlider.value/100;
+ const warm=warmSlider.value/100;
+ const layers=Number(layersSlider.value);
+ const {lp,low}=mapWarmth(warm);
+
+ function make(delayMs,gainMult){
+  const src=ctx.createBufferSource();
+  src.buffer=buffer;
+
+  const delay=ctx.createDelay();
+  delay.delayTime.value=delayMs/1000;
+
+  const lowShelf=ctx.createBiquadFilter();
+  lowShelf.type="lowshelf";
+  lowShelf.frequency.value=180;
+  lowShelf.gain.value=low;
+
+  const lpF=ctx.createBiquadFilter();
+  lpF.type="lowpass";
+  lpF.frequency.value=lp;
+
+  const g=ctx.createGain();
+  g.gain.value=voice*gainMult;
+
+  src.connect(delay);
+  delay.connect(lowShelf);
+  lowShelf.connect(lpF);
+  lpF.connect(g);
+  g.connect(ctx.destination);
+
+  src.start();
+  return src;
+ }
+
+ make(0,1.0);
+ if(layers>=2) make(60,0.7);
+ if(layers>=3) make(110,0.5);
+}
+
+function renderTpl(){
+ tplBox.innerHTML="";
+ TEMPLATES.forEach((t,i)=>{
+  const d=document.createElement("div");
+  d.textContent=(i+1)+". "+t;
+  d.style.cursor="pointer";
+  d.style.padding="5px";
+  d.style.background=i===selectedTpl?"#1e293b":"transparent";
+  d.onclick=()=>{selectedTpl=i;renderTpl();}
+  tplBox.appendChild(d);
+ });
+}
+
+function renderList(){
+ list.innerHTML="";
+ phrases.forEach((p,i)=>{
+  const div=document.createElement("div");
+  div.innerHTML=(i+1)+". "+p.text+" ";
+  const btn=document.createElement("button");
+  btn.textContent="▶";
+  btn.onclick=()=>playLayer(p.blob);
+  div.appendChild(btn);
+  list.appendChild(div);
+ });
+}
+
+micBtn.onclick=async()=>{
+ stream=await navigator.mediaDevices.getUserMedia({audio:true});
+};
+
+recBtn.onclick=()=>{
+ if(!stream) return;
+ chunks=[];
+ recorder=new MediaRecorder(stream);
+ recorder.ondataavailable=e=>chunks.push(e.data);
+ recorder.onstop=()=>{
+  lastBlob=new Blob(chunks,{type:"audio/webm"});
+  addBtn.disabled=false;
+ };
+ recorder.start();
+ recBtn.disabled=true;
+ stopBtn.disabled=false;
+};
+
+stopBtn.onclick=()=>{
+ recorder.stop();
+ recBtn.disabled=false;
+ stopBtn.disabled=true;
+};
+
+addBtn.onclick=()=>{
+ if(!lastBlob) return;
+ phrases.push({text:TEMPLATES[selectedTpl],blob:lastBlob});
+ lastBlob=null;
+ addBtn.disabled=true;
+ renderList();
+};
+
+document.getElementById("startBtn").onclick=async()=>{
+ session=true;
+ while(session){
+  for(const p of phrases){
+   if(!session) break;
+   await playLayer(p.blob);
+   await new Promise(r=>setTimeout(r,2000));
+  }
+ }
+};
+
+document.getElementById("stopSessionBtn").onclick=()=>session=false;
+
+renderTpl();
+renderList();
+</script>
+</body>
+</html>
